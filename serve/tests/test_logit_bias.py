@@ -62,6 +62,8 @@ class Parsing(unittest.TestCase):
         self.assertEqual(checked(req, SimpleNamespace(info={"version": None})), {5: 1.0})   # not started: not judged
         self.assertEqual(checked(req, SimpleNamespace()), {5: 1.0})
         self.assertEqual(checked({}, SimpleNamespace(info={"context": 1}, batch=2)), {})
+        # one slot runs one request at a time (a pooled model's default): the bias is that request's own
+        self.assertEqual(checked(req, SimpleNamespace(info={"context": 4096, "logit_bias": 10}, batch=1)), {5: 1.0})
 
 
 class Http(unittest.TestCase):

@@ -2279,9 +2279,10 @@ class Service:
                                 yield "event", ev
                         # After a forced close the answer block is open, but the model can still write the thinking
                         # header itself and refill the whole window with thought (issue #588).  Ban it for the rest of
-                        # the turn.  Not for a batched engine (one bias map serves every slot of the batch) and not
-                        # for an engine that reports a context without logit_bias (an older engine ignores it).
-                        if (ended_thinking or wrap) and self.dialect.reasoning_ban and not getattr(self.engine, "batch", 0):
+                        # the turn.  Not for a batched engine (one bias map serves every slot of the batch; one slot
+                        # runs one request at a time, so its bias is the request's own) and not for an engine that
+                        # reports a context without logit_bias (an older engine ignores it).
+                        if (ended_thinking or wrap) and self.dialect.reasoning_ban and getattr(self.engine, "batch", 0) <= 1:
                             einfo = getattr(self.engine, "info", None)
                             if not (isinstance(einfo, dict) and "context" in einfo and not einfo.get("logit_bias")):
                                 ban_ids = self.tok.encode(self.dialect.reasoning_ban, parse_special=True)
