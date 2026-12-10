@@ -146,8 +146,11 @@ bool Runtime::capture_admit(uint64_t need, uint64_t floor, basalt::core::Admissi
 void Runtime::hold_reserved_park() {
     if (o.reserved_park_mib <= 0 || reserved_hold.held() || !conversations || conversations->has_reserved()) return;
     const uint64_t bytes = (uint64_t) o.reserved_park_mib << 20;
+    basalt::platform::release_free_heap();   // what the last request freed comes back to the OS before it is counted
     basalt::core::Admission why;
-    if (!capture_admit(bytes, basalt::platform::ram_reserve(), &why) || !reserved_hold.hold((size_t) bytes)) {
+    // the hold comes first: ordinary parks are shed to make its room
+    if (!capture_admit_shedding(bytes, basalt::platform::ram_reserve()) || !reserved_hold.hold((size_t) bytes)) {
+        (void) capture_admit(bytes, basalt::platform::ram_reserve(), &why);
         if (!reserved_hold_refused)
             basalt::log::warn("basalt serve", "reserved conversation: %llu MiB of RAM not held (%s); tried again before "
                               "the next request", (unsigned long long) o.reserved_park_mib,

@@ -1804,8 +1804,13 @@ private:
 };
 
 Flow SessionRuntime::run_request() {
-    SessionRequest request(*this);
-    return request.execute();
+    Flow flow;
+    {
+        SessionRequest request(*this);
+        flow = request.execute();
+    }
+    hold_reserved_park();   // the request's restored image is gone: its RAM is the hold's again before anything takes it
+    return flow;
 }
 
 // Slot `b` preempted: its cells to RAM and its pool pages back (swap preemption); false when they could not be saved.
