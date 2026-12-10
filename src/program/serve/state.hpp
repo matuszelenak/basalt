@@ -154,7 +154,7 @@ public:
     bool admit_parking(uint64_t need, uint64_t floor, const char* what, size_t tokens, uint64_t snapshot_bytes);
     virtual bool park_current(size_t held, int64_t kept) = 0;
     /// --reserved-park-mib: takes the reserved conversation's RAM back while no reserved conversation is parked in it.
-    /// Called after the load and before every request; a hold RAM refuses is said once and tried again at the next.
+    /// Called before and after every request; a hold RAM refuses is said once and tried again at the next.
     void hold_reserved_park();
     virtual bool copy_from_slot(int b, const ConvCheckpoint* at, std::string& e) = 0;
     /// Waits for the checkpoint save still on its way to the host, if any; a save that failed drops its checkpoint.  Every

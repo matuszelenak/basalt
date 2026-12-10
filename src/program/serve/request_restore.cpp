@@ -341,7 +341,9 @@ Flow Request::restore() {
         basalt::core::untiered_shares_turn(runtime_.checks, incoming->checkpoints, ids32, runtime_.req_imgs, in_tokens);
     // slot_ck stays valid: the ckd_finish at the read's start drained every save, none starts before here, a failed one leaves every chain
     if (!skip_untiered && (!from_live || incoming || slot_source >= 0) &&
-        !runtime_.park_current(incoming ? incoming->bytes() : 0, incoming || slot_source >= 0 ? 0 : resume)) {
+        // a reserved incoming image sits outside the RAM tier's budget, so it does not count against the outgoing park
+        !runtime_.park_current(incoming && !incoming->reserved ? incoming->bytes() : 0,
+                               incoming || slot_source >= 0 ? 0 : resume)) {
         std::printf("ERR %s\n", runtime_.err.c_str());
         return Flow::error;
     }
