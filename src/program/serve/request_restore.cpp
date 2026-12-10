@@ -348,6 +348,7 @@ Flow Request::restore() {
         std::printf("ERR %s\n", runtime_.err.c_str());
         return Flow::error;
     }
+    runtime_.live_reserved = req_reserve != 0;   // the outgoing conversation has parked by its own flag
     if (slot_source >= 0) {
         const auto t0 = Clock::now();
         if (!runtime_.copy_from_slot(slot_source, slot_ck, runtime_.err)) {

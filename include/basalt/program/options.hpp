@@ -168,6 +168,9 @@ struct CommonOptions {
     int64_t conversation_cache_mib = 0; // opt-in host RAM for independent conversations
     int conversation_cache_slots = 4;
     int64_t conversation_cache_min_free_mib = 2560;
+    /// --serve: RAM held for the reserved session's conversation (a request's `reserve=1`): it parks into this RAM
+    /// and no eviction takes it; 0 = no reserved conversation
+    int64_t reserved_park_mib = 0;
     int conversation_cache_min_tokens = 0;   ///< --serve: park only conversations of at least N tokens (0 = park every one)
     /// --serve: the disk tier stores only conversations of at least N tokens (-1 = the model's own floor)
     int conversation_cache_disk_min_tokens = -1;

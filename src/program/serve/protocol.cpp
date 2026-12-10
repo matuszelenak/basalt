@@ -143,6 +143,25 @@ bool Runtime::capture_admit(uint64_t need, uint64_t floor, basalt::core::Admissi
     return (bool) a;
 }
 
+void Runtime::hold_reserved_park() {
+    if (o.reserved_park_mib <= 0 || reserved_hold.held() || !conversations || conversations->has_reserved()) return;
+    const uint64_t bytes = (uint64_t) o.reserved_park_mib << 20;
+    basalt::core::Admission why;
+    if (!capture_admit(bytes, basalt::platform::ram_reserve(), &why) || !reserved_hold.hold((size_t) bytes)) {
+        if (!reserved_hold_refused)
+            basalt::log::warn("basalt serve", "reserved conversation: %llu MiB of RAM not held (%s); tried again before "
+                              "the next request", (unsigned long long) o.reserved_park_mib,
+                              basalt::core::conversation_refusal(why).c_str());
+        reserved_hold_refused = true;
+        return;
+    }
+    if (reserved_hold_refused || !reserved_hold_said)   // the first hold and one after refusals; the rest are routine
+        basalt::log::info("basalt serve", "reserved conversation: %llu MiB of RAM held for it",
+                          (unsigned long long) o.reserved_park_mib);
+    reserved_hold_refused = false;
+    reserved_hold_said = true;
+}
+
 bool Runtime::capture_admit_shedding(uint64_t need, uint64_t floor) {
     basalt::core::Admission why;
     if (capture_admit(need, floor, &why)) return true;

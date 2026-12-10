@@ -1,5 +1,6 @@
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/conversation_prefault.hpp"
+#include "basalt/core/ram_hold.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -1270,6 +1271,50 @@ int run_conversation_cache_test() {
         cache.clear();
         check(cache.locked_bytes() == 0 && g_unlocked == 2 * both,
               "clearing the tier hands back what both locked images hold");
+    {   // the reserved conversation: outside the budget and the slot count, never evicted
+        ConversationCache cache(size_t(1) << 20, 2);   // bytes to spare: the slot count bounds the budgeted ones
+        SavedConversation main = image({1, 2, 3});
+        main.checkpoints.push_back(ConversationCheckpoint{});
+        main.checkpoints.back().ids = {1, 2};
+        cache.put_reserved(std::move(main));
+        check(cache.has_reserved() && cache.size() == 1, "reserved: parked");
+        check(cache.put(image({10, 11})) && cache.put(image({20, 21})), "reserved: the budget is all the others'");
+        check(cache.size() == 3, "reserved: two budgeted beside it");
+        check(cache.put(image({30, 31})) && cache.size() == 3 && cache.evictions() == 1,
+              "reserved: the slot count evicts a budgeted one, not it");
+        check(cache.best(std::vector<int32_t>{1, 2, 3, 4}, {}, true).tokens == 3, "reserved: still restorable");
+        const size_t shed = cache.evict_until_fits([&] { return cache.size() == 1; });
+        check(shed == 2 && cache.has_reserved(), "reserved: shedding for RAM leaves it");
+        check(cache.evict_until_fits([] { return false; }) == 0 && cache.size() == 1,
+              "reserved: shedding stops with only it left");
+        check(!cache.take_oldest([](const SavedConversation&) { return true; }).has_value(),
+              "reserved: take_oldest passes it by");
+        (void) cache.put(image({40, 41}));
+        check(cache.clear() > 0 && cache.size() == 1 && cache.has_reserved(), "reserved: clear keeps it");
+        SavedConversation sub = image({1, 2, 3, 9});
+        sub.checkpoints.push_back(ConversationCheckpoint{});
+        sub.checkpoints.back().ids = {1, 2};
+        (void) cache.put(std::move(sub));
+        check(cache.has_reserved(), "reserved: an ordinary park never supersedes it");
+        SavedConversation next = image({5, 6, 7});
+        next.reserved = true;
+        const size_t next_bytes = next.bytes();
+        check(cache.put(std::move(next)) && cache.has_reserved(), "reserved: a lent reserved image goes back reserved");
+        check(cache.size() == 2 && cache.reserved_bytes() == next_bytes &&
+              cache.best(std::vector<int32_t>{5, 6, 7, 8}, {}, true).tokens == 3,
+              "reserved: one at a time, the newer replaces the older");
+        const size_t held = cache.reserved_bytes();
+        check(cache.drop_reserved() == held && !cache.has_reserved(), "reserved: dropped on request");
+        const size_t idx = cache.best(std::vector<int32_t>{1, 2, 3, 9}, {}, true).index;
+        (void) cache.take(idx);
+        check(cache.bytes() == 0 && cache.size() == 0, "reserved: the bookkeeping returns to zero");
+    }
+    {
+        RamHold hold;
+        check(!hold.held() && hold.bytes() == 0 && !hold.hold(0), "ram hold: nothing at first, nothing for 0 bytes");
+        check(hold.hold(3 * 4096 + 1) && hold.held() && hold.bytes() == 3 * 4096 + 1, "ram hold: taken");
+        hold.release();
+        check(!hold.held() && hold.bytes() == 0, "ram hold: given back");
     }
     std::printf("conversation_cache_test: %d checks passed\n", checks);
     return 0;

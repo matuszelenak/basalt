@@ -726,6 +726,8 @@ public:
         if (!live_ok || live.empty()) return true;
         if (o.conversation_cache_min_tokens > 0 && (int64_t) live.size() < o.conversation_cache_min_tokens) return true;
         if (basalt::core::conversation_keeps_latest_turn(checks, kept)) return true;
+        if (live_reserved && o.reserved_park_mib > 0)
+            if (const int parked = park_reserved(); parked >= 0) return parked == 1;
         const bool ram_on = conversations->enabled();
         if (!ram_on && !disk.enabled()) return park_untiered();
         const auto t0 = ram_on ? Clock::now() : Clock::time_point{};
@@ -845,6 +847,51 @@ public:
         for (auto& s : conversations->take_spilled())
             if (!disk_has(s.live.ids, s.live.imgs, s.checkpoints, s.cvec)) disk.put(std::move(s), disk_queue_cap());
         return true;
+    }
+    // The reserved session's conversation parks into the RAM held for it (--reserved-park-mib), the ordinary parks
+    // shed if that is not enough, and no eviction takes it after.  1: parked, or refused and said; 0: the request
+    // fails (err); -1: larger than the reservation, so it parks as any other conversation.
+    int park_reserved() {
+        const auto t0 = Clock::now();
+        const int64_t positions = (int64_t) live.size();
+        size_t cells = session().cells_capture_bytes(positions, nullptr);
+        if (cells == SIZE_MAX) cells = session().cells_bytes(positions);
+        size_t estimate = session().running_bytes() + cells + live.size() * sizeof(int32_t) +
+                          live_imgs.size() * sizeof(ImgKey);
+        for (const ConvCheckpoint& c : checks) estimate += c.bytes();
+        // only one reserved conversation: an earlier one of the session (before a compaction) goes
+        (void) conversations->drop_reserved();
+        if (estimate > ((size_t) o.reserved_park_mib << 20)) {
+            basalt::log::warn("basalt serve", "reserved conversation: %zu tokens need %zu MiB, more than "
+                              "--reserved-park-mib %lld; parked as any other", live.size(), estimate >> 20,
+                              (long long) o.reserved_park_mib);
+            return -1;
+        }
+        reserved_hold.release();
+        const uint64_t floor = std::max<uint64_t>(guard_floor, basalt::platform::ram_reserve());
+        if (!capture_admit_shedding(estimate, floor)) {
+            basalt::core::Admission why;
+            (void) capture_admit(estimate, floor, &why);
+            refuse_parking(why, "parking the reserved conversation", live.size(), estimate);
+            hold_reserved_park();
+            return 1;
+        }
+        parking_admitted();
+        basalt::core::SavedConversation image;
+        if (!capture(image, live, live_imgs, checks, cvec_cached, err, nullptr, true)) {
+            hold_reserved_park();
+            if (!state_refused) return 0;
+            note_state_refused("parking the reserved conversation", err);
+            err.clear();
+            return 1;
+        }
+        const size_t bytes = image.bytes();
+        conversations->put_reserved(std::move(image));
+        basalt::log::info("basalt serve", "conversation cache: the reserved conversation of %zu tokens went to RAM "
+                          "(%.0f MiB) in %.0f ms", live.size(), (double) bytes / 1048576.0,
+                          std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+        report_conversations();
+        return 1;
     }
     // With neither tier on, a one-slot server keeps the outgoing conversation in RAM as pool_park keeps an idle slot's:
     // outside the RAM tier's budget, one at a time, while RAM stays above its floor. The turn after a request on another

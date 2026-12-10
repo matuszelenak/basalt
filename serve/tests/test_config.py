@@ -756,6 +756,18 @@ class Startup(unittest.TestCase):
         self.assertIn(f"[server] error: model: file not found: {gone} (--model)", r.stderr)
         self.assertNotIn("Errno", r.stderr)
 
+    def test_reserved_session(self):
+        from serve.engine.process import ProcessEngine
+        from serve.prompt import RESERVE_KEY
+        from serve.service import Service
+        svc = Service.__new__(Service)
+        svc.reserved_session = "main"
+        self.assertIn(" reserve=1", ProcessEngine.sampling_keys(svc.reserve_marked({"top_p": 0.9}, "main")))
+        self.assertIs(svc.reserve_marked(None, "subagent"), None)
+        self.assertNotIn("reserve=", ProcessEngine.sampling_keys(svc.reserve_marked({}, None)))
+        svc.reserved_session = None
+        self.assertNotIn(RESERVE_KEY, svc.reserve_marked({}, "main"))
+
     def test_script_filter(self):
         from serve.config import checked_sampling
         from serve.engine.process import ProcessEngine

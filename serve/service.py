@@ -23,7 +23,7 @@ from serve.util.logbuf import LogBuffer
 from serve.security import LOOPBACK_NAMES
 from serve.util.lazy import Lazy
 from serve.models import Dialect, dialect_for
-from serve.prompt import CTX_SLACK, REPLY_KEY, PromptText, overflow_error, room_error
+from serve.prompt import CTX_SLACK, REPLY_KEY, RESERVE_KEY, PromptText, overflow_error, room_error
 from serve.util.text import Detokenizer, StopMatcher, control_literals, stop_strings
 from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused, ImageSources
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_MAX_TOKENS, VIDEO_REQUEST_BYTES, Vision
@@ -215,7 +215,7 @@ class Service:
                  vision: Vision | None = None, sampling_defaults: dict | None = None,
                  fit_max_tokens: bool = False, grammar: bool = GRAMMAR_DEFAULT, grammar_engine: bool = True,
                  dialect: Dialect | None = None, video_max_tokens: int = VIDEO_MAX_TOKENS,
-                 more_samplers: bool = False, gbnf_grammar: bool = False):
+                 more_samplers: bool = False, gbnf_grammar: bool = False, reserved_session: str | None = None):
         self.engine, self.model, self.vision = engine, model_name, vision
         # the tokenizer and the chat template may be `Lazy`: built by the first request that needs one (a start with
         # many models builds none), and so are the control texts read from the tokenizer
@@ -229,6 +229,7 @@ class Service:
         # a request's own grammar needs --gbnf-grammar on and an engine started with --grammar
         self.gbnf_grammar = bool(gbnf_grammar and grammar_engine)
         self.sampling_defaults = dict(sampling_defaults or {})   # the model file's sampling defaults
+        self.reserved_session = reserved_session or None   # --reserved-session: the session whose conversation is never evicted
         self.fifo = threading.Lock()
         self.vram_cv = threading.Condition()            # guards the queued resize; new requests wait while one is queued
         self.vram_queued: dict | None = None            # POST /v1/vram not yet applied: {"reserve_mib": N | None}
@@ -293,6 +294,13 @@ class Service:
         self.force_call_on_reopen = False                # tools offered, no call or answer yet, and the model opens a second thinking block: close it and force a call
         self.anthropic_think_unasked = True               # "anthropic_thinking": "on_request" -> False
         self._stop_ids = None
+
+    def reserve_marked(self, sampling: dict | None, session: str | None) -> dict | None:
+        """The engine keys of a request from the reserved session carry the mark that parks its conversation into the
+        RAM held for it; every other request's go as they are."""
+        if self.reserved_session is None or session != self.reserved_session:
+            return sampling
+        return {**(sampling or {}), RESERVE_KEY: True}
 
     def share_model_state(self, primary: Service) -> None:
         """Share request bookkeeping across replicas of one model."""
@@ -1914,6 +1922,7 @@ class Service:
                             cap = max(1, budget - thought)
                         if pin_session:
                             more = {**more, "pin_session": True}
+                        sampling = self.reserve_marked(sampling, session)
                         # Per-phase sampling: a request may run its thinking block at `thinking_temperature` and its
                         # answer at `temperature`.  A pass that starts inside the block samples at the thinking
                         # temperature and keeps the closing tag with it (an engine that reads the reply's picks
@@ -2507,6 +2516,7 @@ class Service:
                         if isinstance(ids, PromptText) and ids.max_new:
                             max_new = ids.max_new
                         cap = max_new - n
+                        sampling = self.reserve_marked(sampling, session)
                         gen = self.engine.generate(prompt, cap, sampling, cancel, embeddings=emb,
                                                    session=session) if emb \
                             else self.engine.generate(prompt, cap, sampling, cancel, session=session)
