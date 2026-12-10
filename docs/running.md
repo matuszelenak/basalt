@@ -172,6 +172,18 @@ The header word reads `Thinking`, `Answering` or `Tool call` (`live.phase`) whil
 figures come from the engine's `conversation cache:` lines and clear when the engine unloads, sleeps or restarts; a model that prints
 no line when it parks (DeepSeek) shows them after its first restore, without evictions.
 
+## A reserved conversation: `--reserved-park-mib`
+
+One session's conversation can keep its place while other conversations take the slot: an agent whose subagents
+run on other prompts, on a machine whose free RAM does not reliably admit a park. `"reserved-session": "ID"` in the
+model entry marks the requests that name that session (a session header or the body's `session_id`), and
+`"reserved-park-mib": N` under `"engine"` holds N MiB of RAM for it from the first request on. When another prompt
+displaces the reserved conversation, it parks into that RAM, shedding ordinary parks if the capture needs a little
+more; restoring it gives the RAM back to the hold before the next request. No eviction takes a reserved park: not
+the budget, the slot count, RAM admission or the RAM guard. One is kept: a reserved conversation on another prefix
+replaces the parked one. A conversation that needs more than N MiB parks as any other, and the log says so. Size N
+from the `went to RAM` line of a park (a snapshot grows with the conversation's tokens).
+
 ## Conversations on disk: `--conversation-cache-disk-mib`
 
 Off at 0. With a budget, conversations of at least 8,192 tokens are written to `conversations` in the model's cache folder when they leave

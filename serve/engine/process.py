@@ -116,7 +116,7 @@ from serve.engine.console import LINES as CONSOLE_LINES, ConsoleLines
 from serve.engine.flags import flag_value
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, EngineStartError, EngineStuck, WakeBlocked, split_err
 from serve.engine.slots import AdmissionQueue
-from serve.prompt import REPLY_KEY, PromptText, kv_room_error, room_error
+from serve.prompt import REPLY_KEY, RESERVE_KEY, PromptText, kv_room_error, room_error
 from serve.util import vram
 from serve.util.console import tagged
 from serve.util.loglevel import STAMP_FORMAT, unstamp
@@ -1116,8 +1116,9 @@ class ProcessEngine:
         rk = f" reply={int(reply)}" if _number(reply) and int(reply) > 0 else ""   # the ids past it are the reply so far
         sf_mode = sampling.get("script_filter")
         sfk = f" script_filter={sf_mode}" if sf_mode in ("off", "auto", "ban-cjk") else ""
+        rsv = " reserve=1" if sampling.get(RESERVE_KEY) else ""   # the engine parks it into --reserved-park-mib's RAM
         return keys + ProcessEngine.projection_key(sampling) + bias_key(sampling.get(BIAS_KEY)) \
-            + gram + gp + rk + sfk + logprobs_key(sampling.get(LOGPROBS_KEY))
+            + gram + gp + rk + sfk + rsv + logprobs_key(sampling.get(LOGPROBS_KEY))
 
     @staticmethod
     def projection_key(sampling: dict) -> str:

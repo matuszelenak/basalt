@@ -12,6 +12,7 @@ Flow Request::parse() {
     runtime_.stop_req.store(false);   // a STOP that arrived between requests is stale
     runtime_.ram_stop.store(false);
     runtime_.err.clear();
+    runtime_.hold_reserved_park();   // after the last request freed its restored image, before this one takes RAM
     if (!parse_begin()) { std::printf("ERR %s\n", runtime_.err.c_str()); return Flow::error; }   // (batch windows swap the draft K/V)
     geni = runtime_.line.rfind("GENI ", 0) == 0;
     if (!geni && runtime_.line.rfind("GEN ", 0) != 0) {
@@ -49,6 +50,7 @@ Flow Request::parse() {
     req_reply = -1;         // reply=N: the ids past the first N are the reply this request continues, the server's close tokens included
     req_gprompt = -1;       // gprompt=N: the first N ids are the prompt, the rest tokens the request has already generated
     req_cvec = 1;   // cvec=0|1: a loaded control vector for this request (on when absent)
+    req_reserve = 0;   // reserve=1: the reserved session's request (--reserved-park-mib)
     req_relax = default_relax();   // relax=P: this request's --relaxed-drafting (0 = exact)
     // ppl=K [ppl_t=T]: quality gate (basalt/program/ppl_gate.hpp) - chunk K of --ppl-base, the rest of
     // the chunk teacher-forced through verify windows of T tokens, every token committed
@@ -84,6 +86,7 @@ Flow Request::parse() {
             else if (key == "reply") req_reply = std::atoll(tok.c_str() + eq + 1);
             else if (key == "gprompt") req_gprompt = std::atoll(tok.c_str() + eq + 1);
             else if (key == "cvec") req_cvec = std::atoi(tok.c_str() + eq + 1);
+            else if (key == "reserve") req_reserve = std::atoi(tok.c_str() + eq + 1);
             else if (key == "temperature") req_temperature = fv;
             else if (key == "top_p") req_top_p = fv;
             else if (key == "top_k") req_top_k = std::atoi(tok.c_str() + eq + 1);

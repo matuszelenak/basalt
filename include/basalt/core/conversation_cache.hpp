@@ -375,6 +375,8 @@ struct SavedConversation {
     /// an idle batch slot's conversation moved out of VRAM (ConversationCache::put_slot): outside the byte budget
     bool from_slot = false;
     bool recycle_segments = false; // an untiered park with an interchangeable fresh-capture layout
+    /// the reserved session's conversation (put_reserved): outside the byte budget and the slot count, never evicted
+    bool reserved = false;
     // Value-eviction bookkeeping (the RAM tier only): how many requests took it since it first parked, and the
     // monotonic nanoseconds it parked and was last taken (0: never stamped)
     uint64_t hits = 0, parked_at = 0, last_hit = 0;
@@ -469,6 +471,9 @@ public:
     /// the idle slots' conversations among them (put_slot) and their bytes
     size_t slot_size() const { return slot_count_; }
     size_t slot_bytes() const { return slot_bytes_; }
+    /// the reserved conversation, when one is parked, and its bytes
+    bool has_reserved() const { return reserved_bytes_ > 0 || reserved_count_ > 0; }
+    size_t reserved_bytes() const { return reserved_bytes_; }
     size_t evictions() const { return evictions_; }
     ConversationSegmentPool& segment_pool() { return segment_pool_; }
     const ConversationSegmentPool& segment_pool() const { return segment_pool_; }
@@ -601,7 +606,7 @@ public:
 
     // Release the old one-slot park before allocating its replacement.
     bool drop_untiered_park(size_t recycle_limit = 0) {
-        if (enabled() || spill_ || entries_.size() != 1 || slot_count_ != 1) return false;
+        if (enabled() || spill_ || entries_.size() != 1 || slot_count_ != 1 || entries_[0].reserved) return false;
         recycle_slot(take(0), recycle_limit, /*replace_pool=*/false);
         ++evictions_;
         return true;
@@ -611,7 +616,7 @@ public:
     /// none when it accepts no entry.
     template<class Fn> std::optional<SavedConversation> take_oldest(Fn leaves) {
         for (size_t i = 0; i < entries_.size(); ++i)
-            if (leaves(std::as_const(entries_[i]))) return take(i);
+            if (!entries_[i].reserved && leaves(std::as_const(entries_[i]))) return take(i);
         return std::nullopt;
     }
 
@@ -625,7 +630,8 @@ public:
         held += extra;
         if (!enabled() || held > budget_ || incoming > budget_ - held) return false;
         if (budgeted_bytes() > budget_ - held - incoming) reuse_ = {};
-        while (entries_.size() - slot_count_ >= slots_ || bytes_ - slot_bytes_ > budget_ - held - incoming)
+        while (entries_.size() - slot_count_ - reserved_count_ >= slots_ ||
+               bytes_ - slot_bytes_ - reserved_bytes_ > budget_ - held - incoming)
             if (!evict_oldest(false)) break;
         return true;
     }
@@ -701,6 +707,7 @@ public:
         size_t dropped = 0;
         for (size_t i = 0; i + size_t(keep_newest) < entries_.size();) {
             const auto& e = entries_[i];
+            if (e.reserved) { ++i; continue; }   // put_reserved replaces it; nothing else supersedes it
             const ConversationCheckpoint* deepest = nullptr;
             for (const auto& c : e.checkpoints)
                 if (!deepest || c.ids.size() > deepest->ids.size()) deepest = &c;
@@ -721,13 +728,17 @@ public:
 
     // Drop every parked conversation and the retained K/V buffers, to give their RAM back; returns their bytes.  With
     // spilling on, the conversations wait in take_spilled() for the tier below, as make_room's evictions do.
+    // The reserved conversation stays: its RAM is the reservation's, held either way.
     size_t clear() {
-        const size_t freed = bytes();
-        if (spill_)
-            for (auto& e : entries_) spilled_.push_back(std::move(e));
-        entries_.clear();
+        const size_t freed = bytes() - reserved_bytes_;
+        std::deque<SavedConversation> kept;
+        for (auto& e : entries_) {
+            if (e.reserved) kept.push_back(std::move(e));
+            else if (spill_) spilled_.push_back(std::move(e));
+        }
+        entries_ = std::move(kept);
         segment_pool_.clear();
-        bytes_ = 0;
+        bytes_ = reserved_bytes_;
         slot_bytes_ = 0;
         slot_count_ = 0;
         reuse_ = {};
@@ -735,7 +746,39 @@ public:
         return freed;
     }
 
+    /// Drops the reserved conversation, if one is parked; returns its bytes.
+    size_t drop_reserved() {
+        size_t freed = 0;
+        for (size_t i = 0; i < entries_.size();) {
+            if (!entries_[i].reserved) { ++i; continue; }
+            SavedConversation gone = std::move(entries_[i]);
+            entries_.erase(entries_.begin() + (std::ptrdiff_t) i);
+            freed += gone.bytes();
+            forget(gone);
+        }
+        return freed;
+    }
+
+    /// Parks the reserved session's conversation outside the budget and the slot count, in place of any reserved one
+    /// before it. No eviction ever takes it: only a take() for a request, drop_reserved or the next put_reserved.
+    void put_reserved(SavedConversation&& image) {
+        (void) drop_reserved();
+        drop_superseded(image.live.ids, image.live.imgs, image.checkpoints, image.cvec);
+        const size_t n = image.bytes();
+        image.reserved = true;
+        image.from_slot = false;
+        image.parked_at = image.last_hit = conversation_monotonic_ns();
+        entries_.push_back(std::move(image));
+        bytes_ += n;
+        reserved_bytes_ += n;
+        ++reserved_count_;
+    }
+
     bool put(SavedConversation&& image, size_t held = 0) {
+        if (image.reserved) {   // a lent reserved conversation goes back as it came
+            put_reserved(std::move(image));
+            return true;
+        }
         const size_t n = image.bytes();
         if (!enabled() || held > budget_ || n > budget_ - held) return false;   // make_room's refusal, first
         drop_superseded(image.live.ids, image.live.imgs, image.checkpoints, image.cvec);
@@ -748,13 +791,14 @@ public:
     }
 
 private:
-    size_t budgeted_bytes() const { return bytes_ - slot_bytes_ + reuse_.bytes(); }
+    size_t budgeted_bytes() const { return bytes_ - slot_bytes_ - reserved_bytes_ + reuse_.bytes(); }
     std::shared_ptr<std::atomic<size_t>> prefault_reserved_;
     // the bookkeeping of an entry that has left `entries_`
     void forget(const SavedConversation& e) {
         const size_t n = e.bytes();
         bytes_ -= n;
         if (e.from_slot) { slot_bytes_ -= n; --slot_count_; }
+        if (e.reserved) { reserved_bytes_ -= n; --reserved_count_; }
     }
     // the entry that leaves first: under Lru the oldest of one kind (an idle slot's or a budgeted one); under the
     // value policy the lowest score instead -- expected prefill tokens saved per MiB of RAM kept, (1 + hits) over
@@ -766,13 +810,13 @@ private:
         double best = 0;
         if (value_eviction_) {
             for (size_t i = 0; i < entries_.size(); ++i) {
-                if (entries_[i].from_slot != from_slot) continue;
+                if (entries_[i].from_slot != from_slot || entries_[i].reserved) continue;
                 const double score = eviction_score(entries_[i]);
                 if (pick == entries_.size() || score < best) { pick = i; best = score; }
             }
         } else {
             for (size_t i = 0; i < entries_.size(); ++i) {
-                if (entries_[i].from_slot != from_slot) continue;
+                if (entries_[i].from_slot != from_slot || entries_[i].reserved) continue;
                 pick = i;
                 break;
             }
@@ -795,6 +839,7 @@ private:
     }
     size_t budget_ = 0, slots_ = 0, bytes_ = 0, evictions_ = 0, superseded_ = 0;
     size_t slot_bytes_ = 0, slot_count_ = 0;
+    size_t reserved_bytes_ = 0, reserved_count_ = 0;
     bool value_eviction_ = false;
     std::deque<SavedConversation> entries_; // oldest first; the value policy removes budgeted entries by score
     bool spill_ = false;

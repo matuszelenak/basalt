@@ -10,6 +10,7 @@
 #include "basalt/core/conversation_prefault.hpp"
 #include "basalt/core/conversation_memory.hpp"
 #include "basalt/core/conversation_store.hpp"
+#include "basalt/core/ram_hold.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/core/logit_bias.hpp"
@@ -152,6 +153,9 @@ public:
     /// capture_admit, then refuse_parking or parking_admitted by its verdict.
     bool admit_parking(uint64_t need, uint64_t floor, const char* what, size_t tokens, uint64_t snapshot_bytes);
     virtual bool park_current(size_t held, int64_t kept) = 0;
+    /// --reserved-park-mib: takes the reserved conversation's RAM back while no reserved conversation is parked in it.
+    /// Called after the load and before every request; a hold RAM refuses is said once and tried again at the next.
+    void hold_reserved_park();
     virtual bool copy_from_slot(int b, const ConvCheckpoint* at, std::string& e) = 0;
     /// Waits for the checkpoint save still on its way to the host, if any; a save that failed drops its checkpoint.  Every
     /// reader of a checkpoint's bytes (a restore, a copy, a park) calls it first.
@@ -303,6 +307,11 @@ public:
     uint64_t check_clock{};
     bool cvec_cached{};
     std::optional<basalt::core::ConversationCache> conversations;
+    /// the live conversation is the reserved session's (the request that made it said reserve=1)
+    bool live_reserved{};
+    /// --reserved-park-mib's RAM while no reserved conversation is parked in it
+    basalt::core::RamHold reserved_hold{};
+    bool reserved_hold_refused{}, reserved_hold_said{};
     // Only the serve thread handles the live model and the recycle pool. The worker publishes storage in its job.
     std::shared_ptr<basalt::core::ConversationPrefault> park_prefault_;
     std::atomic<std::shared_ptr<basalt::core::ConversationPrefault>> park_prefault_job_;
