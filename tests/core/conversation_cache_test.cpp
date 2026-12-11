@@ -1271,6 +1271,7 @@ int run_conversation_cache_test() {
         cache.clear();
         check(cache.locked_bytes() == 0 && g_unlocked == 2 * both,
               "clearing the tier hands back what both locked images hold");
+    }
     {   // the reserved conversation: outside the budget and the slot count, never evicted
         ConversationCache cache(size_t(1) << 20, 2);   // bytes to spare: the slot count bounds the budgeted ones
         SavedConversation main = image({1, 2, 3});
@@ -1308,6 +1309,20 @@ int run_conversation_cache_test() {
         const size_t idx = cache.best(std::vector<int32_t>{1, 2, 3, 9}, {}, true).index;
         (void) cache.take(idx);
         check(cache.bytes() == 0 && cache.size() == 0, "reserved: the bookkeeping returns to zero");
+    }
+    {   // the reserved park is page-locked as any park, and clear() leaves its lock with it
+        g_locked = g_unlocked = 0;
+        const size_t kv = 64 << 10, both = 2 * kv;
+        ConversationCache cache(1 << 20, 4);
+        cache.set_lock(&kFakeLock, 4 * both);
+        SavedConversation main = kv_image({1, 2}, kv);
+        cache.put_reserved(std::move(main));
+        check(cache.locked_bytes() == both, "reserved lock: the reserved park is page-locked");
+        check(cache.put(kv_image({3, 4}, kv)) && cache.locked_bytes() == 2 * both, "reserved lock: beside an ordinary one");
+        cache.clear();
+        check(cache.locked_bytes() == both && g_unlocked == both, "reserved lock: clear unlocks only the ordinary park");
+        check(cache.drop_reserved() > 0 && cache.locked_bytes() == 0 && g_unlocked == 2 * both,
+              "reserved lock: dropping it hands its lock back");
     }
     {
         RamHold hold;
